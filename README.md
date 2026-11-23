@@ -1,63 +1,20 @@
 # hashmeifyoucan
 
-## AES encryption and decryption
+## Secure socket protocol
 
-The server uses `AESGCM` from the `cryptography` package for authenticated
-encryption. AES-GCM protects both:
+The server sends its RSA public key first. The client verifies the server's
+RSA signature on the server's ephemeral DH public key, and both sides derive
+the same 32-byte AES-256-GCM key with HKDF-SHA256.
 
-* **Confidentiality:** the plaintext cannot be read without the shared key.
-* **Integrity and authenticity:** changing the nonce, ciphertext, or associated
-  data causes decryption to fail.
+After the handshake:
 
-`generate_diffie_hellman_secret_key` derives a 32-byte key, so the current
-handshake uses AES-256-GCM. The helper functions are in
-[`ElectricUtilityCompany/server.py`](ElectricUtilityCompany/server.py):
+1. The server adds a timestamp and nonce to each command.
+2. The command is RSA-PSS signed, then the signed JSON is AES-GCM encrypted.
+3. The client decrypts the envelope, verifies the RSA signature, and rejects
+   stale or reused nonces.
+4. The client sends its response as an AES-GCM encrypted JSON envelope.
+5. The server decrypts the response and applies the same freshness checks.
 
-```python
-from ElectricUtilityCompany.server import decrypt_message, encrypt_message
-
-key = ...  # 32-byte key derived from the DH handshake
-metadata = b"electric-meter-v1"
-
-envelope = encrypt_message(
-    b"meter reading: 123.4 kWh",
-    key,
-    associated_data=metadata,
-)
-
-plaintext = decrypt_message(
-    envelope,
-    key,
-    associated_data=metadata,
-)
-assert plaintext == b"meter reading: 123.4 kWh"
-```
-
-### Wire format
-
-`encrypt_message` returns a JSON-serializable dictionary:
-
-```json
-{
-  "nonce": "<base64>",
-  "ciphertext": "<base64>"
-}
-```
-
-The ciphertext value includes the 16-byte GCM authentication tag produced by
-`AESGCM`. The nonce is not secret and must be sent with the ciphertext. It is
-generated randomly for every message and must never be reused with the same
-key.
-
-### Decryption rules
-
-Call `decrypt_message` with the exact key and associated data used for
-encryption. A malformed envelope raises `ValueError`. If authentication
-fails—because the ciphertext, nonce, key, or associated data is wrong—the
-`cryptography` library raises `InvalidTag`. Treat that failure as an
-unauthenticated message and do not process any plaintext.
-
-Keep the derived key in memory only as long as needed, never log it, and do not
-hard-code keys in source code. The key exchange and socket protocol still need
-to be wired into `run_server` and `run_client`; these helpers provide the
-encryption/decryption layer for that integration.
+Binary fields are Base64-encoded inside length-prefixed JSON frames. The
+`iv` is public and must be transmitted with its ciphertext; it is generated
+randomly for every AES-GCM message and must not be reused with the same key.
