@@ -10,7 +10,6 @@
 # Primitives -> Serialization for creating raw bytes from objects. These raw bytes can be transmitted
 #   over insecure communication channel.
 
-
 import socket
 import struct
 import json
@@ -138,24 +137,35 @@ rsa_pub_key: rsa.RSAPublicKey
 rsa_mode: bool = False
 
 
-
-
 #### HELPER FUNCTIONS ####
 
-def rcv_json(connection: socket.socket):
-    """Receive a JSON object from the connection and return it as a dictionary.
-        This function will block until data arrives. It first reads the length of the JSON string, then reads the actual JSON string."""
-    
-    # Receive the length of the JSON string first
-    json_length_struct = connection.recv(4)
-    json_length = struct.unpack('!I', json_length_struct)[0]
-    
-    # Then receive the actual JSON string
-    json_data = connection.recv(json_length).decode()
-    
-    # Convert the JSON string back to a dictionary
-    data = json.loads(json_data)
-    
+def send_json(connection: socket.socket, message: dict) -> None:
+    json_dict = {
+        key: base64.b64encode(value).decode("utf-8")
+        if isinstance(value, bytes) else value
+        for key, value in message.items()
+    }
+    data = json.dumps(json_dict).encode("utf-8")
+    connection.sendall(struct.pack("!I", len(data)) + data)
+
+
+def receive_exact(connection: socket.socket, length: int) -> bytes:
+    data = b""
+    while len(data) < length:
+        chunk = connection.recv(length - len(data))
+        if not chunk:
+            raise ConnectionError("Server disconnected")
+        data += chunk
+    return data
+
+
+def rcv_json(connection: socket.socket, byte_fields=()) -> dict:
+    length = struct.unpack("!I", receive_exact(connection, 4))[0]
+    data = json.loads(receive_exact(connection, length).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    for field in byte_fields:
+        data[field] = base64.b64decode(data[field], validate=True)
     return data
 
 def rcv_json_signed(connection: socket.socket) -> dict | None:
@@ -163,19 +173,14 @@ def rcv_json_signed(connection: socket.socket) -> dict | None:
         This function will block until data arrives. It first reads the length of the JSON string, then reads the actual JSON string.
         It verifies the signature and returns the dictionary if the signature is valid, otherwise it returns None."""
     
-    # Receive the length of the JSON string first
-    json_length_struct = connection.recv(4)
-    json_length = struct.unpack('!I', json_length_struct)[0]
+    data = rcv_json(connection)
     
-    # Then receive the actual JSON string
-    json_data = connection.recv(json_length).decode('utf-8')
-    
-    # Convert the JSON string back to a dictionary
-    data = json.loads(json_data)
-    
-    payload_bytes = data.get("payload").encode('utf-8')
+    payload = data.get("payload")
     b64_signature = data.get("signature")
-    signature = base64.b64decode(b64_signature)
+    if not isinstance(payload, str) or not isinstance(b64_signature, str):
+        raise ValueError("Signed message is missing payload or signature")
+    payload_bytes = payload.encode("utf-8")
+    signature = base64.b64decode(b64_signature, validate=True)
 
     if(verify_signature(payload_bytes, signature)):
         print("Valid signature detected. Processing the message.")
@@ -200,11 +205,43 @@ def verify_signature(payload, signature) -> bool:
         return True
         
     except InvalidSignature:
-        print("Invalid signature detected.")
         return False
-    
-    
-    
+
+
+def aes_encrypt(
+    key: bytes,
+    plaintext: bytes,
+    associated_data: bytes | None = None
+) -> tuple[bytes, bytes]:
+    if len(key) != 32:
+        raise ValueError("AES-256 key must be 32 bytes")
+    iv = os.urandom(12)
+    ciphertext = AESGCM(key).encrypt(iv, plaintext, associated_data)
+    return iv, ciphertext
+
+
+def aes_decrypt(
+    key: bytes,
+    iv: bytes,
+    ciphertext: bytes,
+    associated_data: bytes | None = None
+) -> bytes:
+    if len(key) != 32:
+        raise ValueError("AES-256 key must be 32 bytes")
+    return AESGCM(key).decrypt(iv, ciphertext, associated_data)
+
+
+def send_encrypted_response(
+    connection: socket.socket,
+    aes_key: bytes,
+    response: dict
+) -> None:
+    plaintext = json.dumps(
+        add_freshness(response),
+        sort_keys=True
+    ).encode("utf-8")
+    iv, ciphertext = aes_encrypt(aes_key, plaintext)
+    send_json(connection, {"iv": iv, "ciphertext": ciphertext})
 # =======================================================
 # This is the main entry point of the client's operations
 #
@@ -224,16 +261,15 @@ def run_client():
     # Your Code is here
     
     # RSA CODE HERE
-    json_data = rcv_json(client_socket) 
+    json_data = rcv_json(client_socket)
     global rsa_pub_key
-    rsa_pub_key = serialization.load_pem_public_key(json_data.get("rsa_public_key").encode('utf-8')) # type: ignore
-    if(rsa_pub_key is None):
-        print("Error: RSA public key not found in the received JSON data.")
-        client_socket.close()
-        return
-    
-    rsa_mode = True
-    print(f"Received RSA public key from server: {rsa_pub_key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode('utf-8')}")
+    rsa_key_data = json_data.get("rsa_public_key")
+    if not isinstance(rsa_key_data, str):
+        raise ValueError("Server RSA public key is missing")
+    rsa_pub_key = serialization.load_pem_public_key(
+        rsa_key_data.encode("utf-8")
+    )
+    print("Received server RSA public key.")
     
     # ==========================================
     # DIFFIE-HELLMAN KEY EXCHANGE (CLIENT SIDE)
@@ -243,12 +279,16 @@ def run_client():
     parameters = dh.DHParameterNumbers(known_p, known_g).parameters()
 
     # Generate client ephemeral private and public key pair
-    client_dh_priv = parameters.generate_ephermal_private_key()
+    client_dh_priv = parameters.generate_private_key()
     client_dh_pub = client_dh_priv.public_key()
 
     # Receive server's DH public key
-    server_dh_response = rcv_json(client_socket)
+    server_dh_response = rcv_json_signed(client_socket)
+    if server_dh_response is None:
+        raise ValueError("Server DH public key signature is invalid")
     server_dh_pub_b64 = server_dh_response.get("dh_public_key")
+    if not isinstance(server_dh_pub_b64, str):
+        raise ValueError("Server DH public key is missing")
     server_dh_pub_der = base64.b64decode(server_dh_pub_b64)
 
     # Serialize client DH public key to DER (SubjectPublicKeyInfo) and base64 encode
@@ -260,20 +300,60 @@ def run_client():
 
     # Send client's DH public key back to the server
     client_dh_msg = {"dh_public_key": client_dh_pub_b64}
-    json_data_str = json.dumps(client_dh_msg)
-    client_socket.sendall(struct.pack('!I', len(json_data_str)) + json_data_str.encode('utf-8'))
+    send_json(client_socket, client_dh_msg)
 
     # Compute shared secret and derive the 32-byte AES key using HKDF
     client_aes_key = generate_diffie_hellman_secret_key(client_dh_priv, server_dh_pub_der)
     print("Client successfully established DH shared secret and derived AES key.")
 
  
+    seen_nonces: set[str] = set()
     while True:
-        # Client is waiting to receive next message
-        # print("Client is waiting...")
-        json_data = rcv_json(client_socket)
-        
-        print(f"Received JSON data: {json_data}")
+        try:
+            envelope = rcv_json(
+                client_socket,
+                byte_fields=("iv", "ciphertext")
+            )
+        except ConnectionError:
+            print("Connection closed by server.")
+            break
+        signed_bytes = aes_decrypt(
+            client_aes_key,
+            envelope["iv"],
+            envelope["ciphertext"]
+        )
+        signed_message = json.loads(signed_bytes.decode("utf-8"))
+        if not isinstance(signed_message, dict):
+            raise ValueError("Expected signed command object")
+        payload_text = signed_message.get("payload")
+        signature_text = signed_message.get("signature")
+        if not isinstance(payload_text, str) or not isinstance(signature_text, str):
+            raise ValueError("Signed command is missing payload or signature")
+        if not verify_signature(
+            payload_text.encode("utf-8"),
+            base64.b64decode(signature_text, validate=True)
+        ):
+            print("Rejected command with invalid signature.")
+            continue
+
+        command = json.loads(payload_text)
+        if not isinstance(command, dict):
+            raise ValueError("Expected command JSON object")
+        check_replay(command, seen_nonces)
+
+        command_name = command.get("command")
+        if command_name == "SEND DATA":
+            # A fixed simulated meter reading is valid for this assignment.
+            response = {"status": "OK", "reading": 123.45}
+        elif command_name == "START_SERVICE":
+            response = {"status": "OK", "message": "Service started"}
+        elif command_name == "SHUTDOWN":
+            response = {"status": "OK", "message": "Shutting down"}
+            send_encrypted_response(client_socket, client_aes_key, response)
+            break
+        else:
+            response = {"status": "ERROR", "message": "Unknown command"}
+        send_encrypted_response(client_socket, client_aes_key, response)
 
     client_socket.close()
 

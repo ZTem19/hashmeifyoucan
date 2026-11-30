@@ -176,10 +176,9 @@ rsa_priv_key: rsa.RSAPrivateKey
 rsa_pub_key: rsa.RSAPublicKey
     
 def send_rsa_pub_key(connection: socket.socket, data: dict) -> None:
-    # Convert the dictionary to a JSON string
-    json_data = json.dumps(data)
-    json_length = len(json_data)
-    connection.sendall(struct.pack('!I', json_length) + json_data.encode())
+    # Length-prefix the UTF-8 byte count, not the character count.
+    json_data = json.dumps(data).encode("utf-8")
+    connection.sendall(struct.pack("!I", len(json_data)) + json_data)
 
 def send_json_signed(connection: socket.socket, json_data: dict) -> None:
     # Convert the dictionary to a JSON string
@@ -206,15 +205,47 @@ def send_json_signed(connection: socket.socket, json_data: dict) -> None:
     data = json.dumps(message).encode('utf-8')
     connection.sendall(struct.pack('!I', len(data)) + data)
 
-#### HELPER FUNCTIONS ####
+#### MESSAGE FUNCTIONS ####
 
-def send_command(connection: socket.socket, command: str) -> None:
-    """Send a command to the client. The command is a string."""
-    payload = {
-        "command": command,
-        "timestamp": time.time()
-    }
-    send_json_signed(connection, payload)
+def send_encrypted_command(
+    connection: socket.socket,
+    aes_key: bytes,
+    command: str
+) -> None:
+    payload = add_freshness({"command": command})
+    payload_bytes = json.dumps(payload, sort_keys=True).encode("utf-8")
+    signature = rsa_priv_key.sign(
+        payload_bytes,
+        padding.PSS(
+            mgf=padding.MGF1(hashes.SHA256()),
+            salt_length=padding.PSS.MAX_LENGTH
+        ),
+        hashes.SHA256()
+    )
+    signed_message = json.dumps({
+        "payload": payload_bytes.decode("utf-8"),
+        "signature": base64.b64encode(signature).decode("utf-8")
+    }).encode("utf-8")
+    iv, ciphertext = aes_encrypt(aes_key, signed_message)
+    send_json(connection, {"iv": iv, "ciphertext": ciphertext})
+
+
+def receive_encrypted_response(
+    connection: socket.socket,
+    aes_key: bytes,
+    seen_nonces: set[str]
+) -> dict:
+    envelope = receive_json(connection, byte_fields=("iv", "ciphertext"))
+    plaintext = aes_decrypt(
+        aes_key,
+        envelope["iv"],
+        envelope["ciphertext"]
+    )
+    response = json.loads(plaintext.decode("utf-8"))
+    if not isinstance(response, dict):
+        raise ValueError("Expected response JSON object")
+    check_replay(response, seen_nonces)
+    return response
 
 
 # ================================================================
@@ -270,7 +301,7 @@ def run_server():
         parameters = dh.DHParameterNumbers(known_p, known_g).parameters()
 
         #Generate server ephemeral private and public key pair
-        server_dh_priv = parameters.generate_ephermal_private_key()
+        server_dh_priv = parameters.generate_private_key()
         server_dh_pub = server_dh_priv.public_key()
 
         #Serialize server DH public key to DER and base64 encode
@@ -280,23 +311,26 @@ def run_server():
         )
         server_dh_pub_b64 = base64.b64encode(server_dh_pub_der).decode('utf-8')
 
-        #Send server DH public key to client (unprotected)
+        # Send the server DH public key with the server RSA signature.
         dh_payload = {"dh_public_key": server_dh_pub_b64}
-        send_rsa_pub_key(connection, dh_payload)
+        send_json_signed(connection, dh_payload)
 
         #Receive client DH public key response
-        client_dh_response = rcv_json(connection)
+        client_dh_response = receive_json(connection)
         client_dh_pub_b64 = client_dh_response.get("dh_public_key")
+        if not isinstance(client_dh_pub_b64, str):
+            raise ValueError("Client DH public key is missing")
         client_dh_pub_der = base64.b64decode(client_dh_pub_b64)
 
         #Compute shared secret and derive the 32-byte AES key using HKDF
         server_aes_key = generate_diffie_hellman_secret_key(server_dh_priv, client_dh_pub_der)
         print("Server successfully established DH shared secret and derived AES key.")
+        seen_nonces: set[str] = set()
 
         while True:
             # Display the commands
             print("**** Main Menu ****")
-            print("1. GET READING")
+            print("1. SEND DATA")
             print("2. SHUTDOWN")
             print("3. START SERVICE")
             print("4. Exit")
@@ -305,19 +339,22 @@ def run_server():
             choice = input("Select an option (1-4): ").strip()
 
             if choice == "1":                
-                # Your code is here
-                send_command(connection, "GET_READING")
-                # I added the following line to avoid errors in this starter code. You can remove it.
+                send_encrypted_command(connection, server_aes_key, "SEND DATA")
+                print("Meter response:", receive_encrypted_response(
+                    connection, server_aes_key, seen_nonces
+                ))
                 continue
             elif choice == "2":
-                # Your code is here
-                send_command(connection, "SHUTDOWN")
-                # I added the following line to avoid errors in this starter code. You can remove it.
-                continue
+                send_encrypted_command(connection, server_aes_key, "SHUTDOWN")
+                print("Meter response:", receive_encrypted_response(
+                    connection, server_aes_key, seen_nonces
+                ))
+                break
             elif choice == "3":
-                # Your code is here
-                send_command(connection, "START_SERVICE")
-                # I added the following line to avoid errors in this starter code. You can remove it.
+                send_encrypted_command(connection, server_aes_key, "START_SERVICE")
+                print("Meter response:", receive_encrypted_response(
+                    connection, server_aes_key, seen_nonces
+                ))
                 continue
             elif choice == "4":
                 print("Exiting program.")
