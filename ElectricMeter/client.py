@@ -243,11 +243,11 @@ def run_client():
     parameters = dh.DHParameterNumbers(known_p, known_g).parameters()
 
     # Generate client ephemeral private and public key pair
-    client_dh_priv = parameters.generate_ephermal_private_key()
+    client_dh_priv = parameters.generate_ephermal_private_key() #TODO: fix no-existent method
     client_dh_pub = client_dh_priv.public_key()
 
     # Receive server's DH public key
-    server_dh_response = rcv_json(client_socket)
+    server_dh_response = rcv_json(client_socket) #TODO: use rsa verification on this
     server_dh_pub_b64 = server_dh_response.get("dh_public_key")
     server_dh_pub_der = base64.b64decode(server_dh_pub_b64)
 
@@ -261,7 +261,7 @@ def run_client():
     # Send client's DH public key back to the server
     client_dh_msg = {"dh_public_key": client_dh_pub_b64}
     json_data_str = json.dumps(client_dh_msg)
-    client_socket.sendall(struct.pack('!I', len(json_data_str)) + json_data_str.encode('utf-8'))
+    client_socket.sendall(struct.pack('!I', len(json_data_str)) + json_data_str.encode('utf-8')) #TODO: send with helper func
 
     # Compute shared secret and derive the 32-byte AES key using HKDF
     client_aes_key = generate_diffie_hellman_secret_key(client_dh_priv, server_dh_pub_der)
@@ -274,6 +274,8 @@ def run_client():
         json_data = rcv_json(client_socket)
         
         print(f"Received JSON data: {json_data}")
+
+        #TODO: implement commands
 
     client_socket.close()
 

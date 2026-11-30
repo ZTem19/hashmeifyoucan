@@ -270,7 +270,7 @@ def run_server():
         parameters = dh.DHParameterNumbers(known_p, known_g).parameters()
 
         #Generate server ephemeral private and public key pair
-        server_dh_priv = parameters.generate_ephermal_private_key()
+        server_dh_priv = parameters.generate_ephermal_private_key() #TODO: fix no-existent method
         server_dh_pub = server_dh_priv.public_key()
 
         #Serialize server DH public key to DER and base64 encode
@@ -282,10 +282,10 @@ def run_server():
 
         #Send server DH public key to client (unprotected)
         dh_payload = {"dh_public_key": server_dh_pub_b64}
-        send_rsa_pub_key(connection, dh_payload)
+        send_rsa_pub_key(connection, dh_payload) #TODO: send with rsa signature
 
         #Receive client DH public key response
-        client_dh_response = rcv_json(connection)
+        client_dh_response = rcv_json(connection) #TODO: fix rcv_json not implemented
         client_dh_pub_b64 = client_dh_response.get("dh_public_key")
         client_dh_pub_der = base64.b64decode(client_dh_pub_b64)
 
