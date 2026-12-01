@@ -15,6 +15,25 @@ After the handshake:
 4. The client sends its response as an AES-GCM encrypted JSON envelope.
 5. The server decrypts the response and applies the same freshness checks.
 
+### AES-256-GCM in the client
+
+In `ElectricMeter/client.py`, the client derives a 32-byte AES key from the
+Diffie-Hellman shared secret using HKDF with SHA-256. `aes_encrypt` checks that
+the key is 32 bytes, creates a fresh random 12-byte IV, and encrypts the
+plaintext with AES-GCM. It returns the IV and ciphertext; the ciphertext
+includes the GCM authentication tag. `aes_decrypt` uses those values to recover
+the plaintext and authenticate it. If the key, IV, ciphertext, or tag is
+invalid, decryption fails rather than returning unauthenticated plaintext.
+
+The IV is sent alongside the ciphertext in the JSON envelope. `send_json`
+Base64-encodes these byte fields, then prefixes the serialized JSON with its
+4-byte network-order length for transmission. When receiving a server command,
+the client decodes the envelope and decrypts it before checking the RSA
+signature inside the plaintext. For responses, `send_encrypted_response`
+serializes the response with freshness fields, encrypts it, and sends the same
+IV-and-ciphertext envelope. The AES helpers support optional associated data,
+but the current client call sites do not provide any.
+
 ### Josh Pfaff
 ### Replay attack prevention
 
