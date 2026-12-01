@@ -15,6 +15,30 @@ After the handshake:
 4. The client sends its response as an AES-GCM encrypted JSON envelope.
 5. The server decrypts the response and applies the same freshness checks.
 
-Binary fields are Base64-encoded inside length-prefixed JSON frames. The
-`iv` is public and must be transmitted with its ciphertext; it is generated
-randomly for every AES-GCM message and must not be reused with the same key.
+### Josh Pfaff
+### Replay attack prevention
+
+Before sending, each command or response gets a current Unix timestamp and a
+random 16-byte nonce. The receiver checks the timestamp is within 60 seconds
+and rejects a nonce it has already seen during that connection. Commands are
+checked after signature verification; responses are checked after AES-GCM
+decryption.
+
+### Preparing JSON for transmission
+
+Messages are dictionaries serialized as UTF-8 JSON. Byte fields such as the
+AES-GCM IV and ciphertext are Base64-encoded, while text and numeric fields
+remain JSON values. Each JSON message is preceded by its byte length as a
+4-byte unsigned, network-order integer so the receiver can identify the frame.
+
+### Processing received JSON
+
+The receiver reads the 4-byte length, then reads exactly that many bytes
+(TCP may split a frame across reads), decodes the JSON, and checks it is an
+object. Expected binary fields are Base64-decoded. The receiver then verifies
+the signature and/or decrypts the envelope before trusting message contents,
+and applies the timestamp and nonce checks.
+
+The AES-GCM `iv` is public and is transmitted with its ciphertext. A fresh,
+random 12-byte IV is generated for every message and must not be reused with
+the same key.
