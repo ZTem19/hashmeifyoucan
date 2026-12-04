@@ -43,29 +43,6 @@ def check_replay(message, seen_nonces):
     seen_nonces.add(message["nonce"])
 
 
-# i. Convert byte values (keys, signatures, IVs, ciphertext) to Base64 strings.
-# Accepts a flat dictionary; text and numeric values stay unchanged.
-def send_json(sock, message):
-    json_dict = {
-        key: base64.b64encode(value).decode('utf-8')
-        if isinstance(value, bytes) else value
-        for key, value in message.items()
-    }
-    message_bytes = json.dumps(json_dict).encode('utf-8')
-    sock.sendall(struct.pack('!I', len(message_bytes)) + message_bytes)
-
-
-# j. TCP may split a message across multiple recv() calls.
-def receive_exact(sock, length):
-    data = b''
-    while len(data) < length:
-        chunk = sock.recv(length - len(data))
-        if not chunk:
-            raise ConnectionError("Peer disconnected")
-        data += chunk
-    return data
-
-
 def receive_json(sock, byte_fields=()):
     # Supply the binary field names, e.g. byte_fields=("server_public_key",).
     # Parsing does not authenticate a message; verify/decrypt before using it.
@@ -266,9 +243,7 @@ def run_client():
     rsa_key_data = json_data.get("rsa_public_key")
     if not isinstance(rsa_key_data, str):
         raise ValueError("Server RSA public key is missing")
-    rsa_pub_key = serialization.load_pem_public_key(
-        rsa_key_data.encode("utf-8")
-    )
+    rsa_pub_key = serialization.load_pem_public_key(rsa_key_data.encode("utf-8")) #type: ignore
     print("Received server RSA public key.")
     
     # ==========================================
@@ -348,8 +323,11 @@ def run_client():
         elif command_name == "START_SERVICE":
             response = {"status": "OK", "message": "Service started"}
         elif command_name == "SHUTDOWN":
+            response = {"status": "OK", "message": "Shutting down service"}
+        elif command_name == "EXIT":
             response = {"status": "OK", "message": "Shutting down"}
             send_encrypted_response(client_socket, client_aes_key, response)
+            print("Exiting client.")
             break
         else:
             response = {"status": "ERROR", "message": "Unknown command"}
