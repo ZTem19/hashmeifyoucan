@@ -139,3 +139,59 @@ and applies the timestamp and nonce checks.
 The AES-GCM `iv` is public and is transmitted with its ciphertext. A fresh,
 random 12-byte IV is generated for every message and must not be reused with
 the same key.
+
+## Diffie-Hellman key exchange 
+
+ 
+
+The client and server use ephemeral Diffie-Hellman (`dh` from `cryptography.hazmat.primitives.asymmetric`) combined with `HKDF` to establish a shared secret over an untrusted TCP socket. Ephemeral key pairs provide: 
+
+ 
+
+- **Forward secrecy:** fresh private/public key pairs are generated per session and discarded afterward, so compromising the server's long-term RSA key does not compromise past session keys. 
+
+- **Man-in-the-Middle (MitM) protection:** the server signs its Diffie-Hellman public key with its RSA-PSS private key (`send_json_signed`), and the client verifies the signature (`rcv_json_signed`) before completing the exchange. 
+
+ 
+
+Both peers initialize identical RFC 3526 2048-bit MODP Group parameters (`known_g = 2` and the 2048-bit prime `known_p`) and derive a 32-byte symmetric key using `generate_diffie_hellman_secret_key` in [`ElectricUtilityCompany/server.py`](ElectricUtilityCompany/server.py) and [`ElectricUtilityCompany/client.py`](ElectricUtilityCompany/client.py): 
+
+ 
+
+```python 
+
+from cryptography.hazmat.primitives.asymmetric import dh 
+
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat 
+
+from ElectricUtilityCompany.server import ( 
+
+    generate_diffie_hellman_secret_key, 
+
+    known_g, 
+
+    known_p, 
+
+) 
+
+ 
+
+parameters = dh.DHParameterNumbers(known_p, known_g).parameters() 
+
+private_key = parameters.generate_private_key() 
+
+public_key_der = private_key.public_key().public_bytes( 
+
+    encoding=Encoding.DER, 
+
+    format=PublicFormat.SubjectPublicKeyInfo, 
+
+) 
+
+ 
+
+# After exchanging DER-encoded public keys over the socket: 
+
+shared_aes_key = generate_diffie_hellman_secret_key(private_key, peer_public_key_der) 
+
+assert len(shared_aes_key) == 32 
