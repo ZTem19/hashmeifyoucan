@@ -349,7 +349,7 @@ def run_server():
                 print("Meter response:", receive_encrypted_response(
                     connection, server_aes_key, seen_nonces
                 ))
-                break
+                continue
             elif choice == "3":
                 send_encrypted_command(connection, server_aes_key, "START_SERVICE")
                 print("Meter response:", receive_encrypted_response(
@@ -358,6 +358,10 @@ def run_server():
                 continue
             elif choice == "4":
                 print("Exiting program.")
+                send_encrypted_command(connection, server_aes_key, "EXIT")
+                print("Meter response:", receive_encrypted_response(
+                    connection, server_aes_key, seen_nonces
+                ))
                 break
             else:
                 print("Invalid choice.")
